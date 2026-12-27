@@ -11,3 +11,6 @@ Desktop.ini
 
 # Node (not used in-repo, but just in case)
 node_modules/
+
+# Built package
+dist/

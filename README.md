@@ -14,7 +14,9 @@ rotation / inclinaison de la tête — déclenchables à la demande.
 
 1. `src/hook.js` s'exécute en `world: MAIN` au `document_start` (donc **avant** le JS de la
    page) et remplace `getUserMedia` + `enumerateDevices`. Le flux rendu provient de
-   `canvas.captureStream(30)`.
+   `canvas.captureStream(30)`. Les scripts sont enregistrés **dynamiquement** quand tu
+   actives l'extension sur le site (clic sur l'icône → `background.js` les enregistre et
+   recharge l'onglet) ; rien ne tourne sur les autres pages.
 2. `vendor/three.min.js` + `vendor/GLTFLoader.js` (Three.js r128) rendent le modèle 3D dans
    ce même canvas (`src/renderer.js`).
 3. `src/ui.js` injecte un panneau de contrôle flottant (shadow DOM) + raccourcis clavier.
@@ -30,13 +32,33 @@ il suffit que le modèle 3D bouge de façon cohérente.
 
 ## Installation
 
-1. `chrome://extensions` (ou Edge : `edge://extensions`).
-2. Active **Mode développeur**.
-3. **Charger l'extension non empaquetée** → sélectionne le dossier `E:\Tools\CTF face`.
-4. Ouvre (ou **recharge**) la page du challenge. Le panneau apparaît en haut à droite.
+### Option A — ZIP prêt à charger (le plus simple)
 
-> Important : recharge la page **après** avoir activé l'extension, pour que le hook
-> `getUserMedia` soit en place avant que la page ne demande la caméra.
+1. Récupère `dist/ctf-virtual-face-camera.zip` et **décompresse-le** dans un dossier.
+2. `chrome://extensions` (ou Edge : `edge://extensions`, Opera : `opera://extensions`).
+3. Active **Mode développeur**.
+4. **Charger l'extension non empaquetée** → sélectionne le dossier décompressé (celui qui
+   contient `manifest.json`).
+5. (Recommandé) **Épingle** l'icône de l'extension dans la barre d'outils.
+
+### Option B — depuis les sources
+
+Même procédure, mais sélectionne directement le dossier du dépôt. Pour (re)générer le ZIP
+après une modif : `powershell -ExecutionPolicy Bypass -File .\pack.ps1`.
+
+### Activation (au clic)
+
+L'extension **ne s'exécute plus automatiquement** sur les pages. Pour l'activer :
+
+- **Clique sur l'icône** de l'extension sur la page du challenge → elle s'active pour ce site,
+  un badge **ON** apparaît, et l'onglet se **recharge** tout seul (pour installer le hook
+  `getUserMedia` au `document_start`, avant que la page ne demande la caméra).
+- **Re-clique** sur l'icône pour la désactiver (l'onglet se recharge, page propre).
+
+L'activation est **par site** et ne survit pas au redémarrage du navigateur (chaque session
+repart propre). Une fois active : le modèle `homme-adulte.glb` est **embarqué et chargé
+automatiquement**, l'**auto-pilote** (lecture de l'écran) est **coché par défaut**, et le
+cadrage V-pos est préréglé.
 
 ---
 

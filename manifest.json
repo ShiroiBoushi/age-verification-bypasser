@@ -3,33 +3,14 @@
   "name": "CTF Virtual Face Camera",
   "version": "1.0.0",
   "description": "Spoofs getUserMedia with an animated 3D face (blink / mouth / head turn) for CTF liveness challenges.",
-  "permissions": ["storage"],
+  "permissions": ["storage", "scripting", "activeTab"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
   },
-  "content_scripts": [
-    {
-      "matches": ["<all_urls>"],
-      "run_at": "document_start",
-      "all_frames": true,
-      "world": "MAIN",
-      "js": [
-        "src/hook.js",
-        "vendor/three.min.js",
-        "vendor/GLTFLoader.js",
-        "src/renderer.js",
-        "src/ui.js"
-      ]
-    },
-    {
-      "matches": ["<all_urls>"],
-      "run_at": "document_start",
-      "all_frames": true,
-      "world": "ISOLATED",
-      "js": ["src/bridge.js"]
-    }
-  ],
+  "action": {
+    "default_title": "CTF Virtual Face — activer / désactiver sur cette page"
+  },
   "web_accessible_resources": [
     { "resources": ["models/*.glb"], "matches": ["<all_urls>"] }
   ]

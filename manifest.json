@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Age Verification Bypasser",
-  "version": "1.0.2",
+  "version": "1.0.0",
   "description": "Spoofs getUserMedia with an animated 3D face (blink / mouth / head turn) for CTF liveness / age-verification challenges.",
   "permissions": ["storage", "scripting", "activeTab"],
   "host_permissions": ["<all_urls>"],

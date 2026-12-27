@@ -104,15 +104,26 @@
   // Auto-pilot ON by default, in every frame.
   startAuto();
 
-  // Sub-frames stop here: no visible panel (avoids duplicate panels).
+  // Only the real top page draws the panel. Sub-frames run the auto-pilot above
+  // but draw no panel (avoids duplicate panels).
   if (!isTop) return;
+
+  // Dedupe guard: if this document already has a panel (double script injection),
+  // don't build another.
+  if (document.documentElement.getAttribute("data-ctf-face-panel")) return;
+  document.documentElement.setAttribute("data-ctf-face-panel", "1");
 
   // ------------------------------- control panel --------------------------------
   function whenBody(fn) {
-    if (document.body) return fn();
-    const obs = new MutationObserver(() => { if (document.body) { obs.disconnect(); fn(); } });
+    // document_start: <body> is usually not ready yet. We arm BOTH a observer and
+    // a DOMContentLoaded listener; whichever fires first wins, and the `done`
+    // latch makes sure fn runs exactly once (otherwise both fire -> two panels).
+    let done = false;
+    function go() { if (done) return; done = true; fn(); }
+    if (document.body) return go();
+    const obs = new MutationObserver(() => { if (document.body) { obs.disconnect(); go(); } });
     obs.observe(document.documentElement, { childList: true, subtree: true });
-    document.addEventListener("DOMContentLoaded", fn, { once: true });
+    document.addEventListener("DOMContentLoaded", go, { once: true });
   }
 
   whenBody(function () {
@@ -156,7 +167,7 @@
       <div class="panel">
         <div class="hdr" id="hdr">
           <span class="dot on" id="dot"></span>
-          <b>Age Verif Bypasser</b>
+          <b>Age Verif Bypasser v1.0</b>
           <button class="iconbtn" id="min" title="Reduce">—</button>
         </div>
         <div class="body" id="body">

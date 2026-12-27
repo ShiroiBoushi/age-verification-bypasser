@@ -1,12 +1,10 @@
-# CTF Virtual Face Camera
+# Age verification bypasser
 
-Extension Chrome (Manifest V3) pour les challenges CTF de **liveness detection** basés
+Extension Chrome (Manifest V3) pour les challenges CTF (les fameux) de **liveness detection** basés
 navigateur. Elle intercepte `navigator.mediaDevices.getUserMedia()` et renvoie, à la place
 de la vraie webcam, un flux vidéo généré depuis un `<canvas>` sur lequel un **visage 3D**
 (modèle GLB) est rendu et animé en temps réel : clignement des yeux, ouverture de la bouche,
 rotation / inclinaison de la tête — déclenchables à la demande.
-
-> Usage prévu : CTF / tests de sécurité autorisés uniquement.
 
 ---
 

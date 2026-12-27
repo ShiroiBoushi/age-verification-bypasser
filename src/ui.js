@@ -1,16 +1,119 @@
-// MAIN world. Floating control panel (shadow DOM) + keyboard shortcuts.
+// MAIN world.
+// The auto-pilot core runs in EVERY frame (the liveness check often lives in a
+// cross-origin provider iframe, so that frame must drive its own face). The
+// visible control panel is built ONLY in the top frame, so sub-frames don't
+// spawn duplicate panels.
 (function () {
   const fc = window.__fakecam;
   if (!fc) return;
+  const s = fc.state;
+  const isTop = (window === window.top);
+  const LS_KEY = "ctf_fakecam_model_url";
 
+  // Set by the panel (top frame) so auto actions can be displayed.
+  let autoLogCb = null;
+
+  // --------------------------- auto-pilot core (no DOM) ---------------------------
+  function detectInstruction(t) {
+    // distance cues first (they don't contain gauche/droite/haut/bas)
+    if (/rapproch|approch|plus pr[èe]s|\bcloser\b|come.{0,6}close|move.{0,6}close|get.{0,6}close/.test(t)) return "closer";
+    if (/[ée]loign|recul|plus loin|\bfurther\b|move.{0,6}(back|away)|step.{0,6}back|back\s*up/.test(t)) return "away";
+    // eyes / mouth
+    if (/ferm[ée]?[sz]?.{0,8}(les )?yeux|close.{0,8}eyes|keep.{0,8}eyes.{0,8}closed/.test(t)) return "eyesclose";
+    if (/cligne|clignez|clignement|blink|battez des paupi/.test(t)) return "blink";
+    if (/sourire|souriez|smile/.test(t)) return "smile";
+    if (/ouvre[zr]?.{0,8}(la )?bouche|bouche.{0,6}ouvert|open.{0,8}mouth|mouth.{0,6}open/.test(t)) return "mouth";
+    // head direction
+    if (/(?:tourn\w*|regard\w*|pench\w*|incline\w*).{0,16}(gauche)|(?:turn|look|head|rotate).{0,10}left|[àa]\s*gauche|\bleft\b|\bgauche\b/.test(t)) return "left";
+    if (/(?:tourn\w*|regard\w*|pench\w*|incline\w*).{0,16}(droite)|(?:turn|look|head|rotate).{0,10}right|[àa]\s*droite|\bright\b|\bdroite\b/.test(t)) return "right";
+    if (/(?:regard\w*|lever|levez|l[èe]ve).{0,16}(haut)|look.{0,8}up|vers le haut|\bup\b|\bhaut\b/.test(t)) return "up";
+    if (/(?:regard\w*|baiss\w*).{0,16}(bas)|look.{0,8}down|vers le bas|\bdown\b|\bbas\b/.test(t)) return "down";
+    // facing the camera / centre (must beat the generic "turn" below)
+    if (/cam[ée]ra|camera|face|devant|centre|center|tout droit|straight|regardez.{0,12}(objectif|[ée]cran)/.test(t)) return "center";
+    if (/tourn\w*|turn|rotate|pivot/.test(t)) return "turn"; // generic
+    return null;
+  }
+
+  function tweenHead(ty, tp, dur) {
+    const sy = s.yaw, sp = s.pitch, t0 = performance.now();
+    dur = dur || 350;
+    (function step() {
+      const k = Math.min(1, (performance.now() - t0) / dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; // easeInOutQuad
+      s.yaw = sy + (ty - sy) * e;
+      s.pitch = sp + (tp - sp) * e;
+      if (k < 1) requestAnimationFrame(step);
+    })();
+  }
+
+  function tweenZoom(tz, dur) {
+    const sz = s.zoom, t0 = performance.now();
+    dur = dur || 650;
+    (function step() {
+      const k = Math.min(1, (performance.now() - t0) / dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      s.zoom = sz + (tz - sz) * e;
+      if (k < 1) requestAnimationFrame(step);
+    })();
+  }
+
+  function doAction(a) {
+    if (a !== "eyesclose" && a !== "blink") s.blink = 0; // release held eyes for non-eye cues
+    switch (a) {
+      case "blink": fc.pulseBlink(140); setTimeout(() => fc.pulseBlink(140), 250); break;
+      case "eyesclose": s.blink = 1; break;
+      case "mouth": s.mouth = 0.9; setTimeout(() => { s.mouth = 0; }, 750); break;
+      case "smile": s.mouth = 0.22; setTimeout(() => { s.mouth = 0; }, 800); break;
+      case "left": tweenHead(0.55, s.pitch); break;
+      case "right": tweenHead(-0.55, s.pitch); break;
+      case "up": tweenHead(s.yaw, 0.4); break;
+      case "down": tweenHead(s.yaw, -0.4); break;
+      case "center": tweenHead(0, 0); break;
+      case "closer": tweenZoom(1.7); break;   // "rapprochez-vous" -> face bigger
+      case "away": tweenZoom(0.62); break;     // "éloignez-vous" -> face smaller
+      case "turn": tweenHead(s.yaw >= 0 ? -0.55 : 0.55, s.pitch); break;
+    }
+  }
+
+  let lastAction = "", lastActionAt = 0;
+  function scan() {
+    let txt = "";
+    try { txt = ((document.body && document.body.innerText) || "").toLowerCase(); } catch (e) { return; }
+    const act = detectInstruction(txt);
+    if (!act) return;
+    const now = performance.now();
+    if (act === lastAction && now - lastActionAt < 1400) return; // dedup repeats
+    lastAction = act; lastActionAt = now;
+    if (autoLogCb) autoLogCb("→ " + act);
+    console.log("[CTF Virtual Face] auto action:", act);
+    doAction(act);
+  }
+
+  let scanTimer = null;
+  function startAuto() {
+    if (scanTimer) return;
+    lastAction = ""; lastActionAt = 0;
+    scanTimer = setInterval(scan, 220);
+    if (autoLogCb) autoLogCb("auto ON — lecture de l'écran…");
+  }
+  function stopAuto() {
+    if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+    if (autoLogCb) autoLogCb("—");
+  }
+
+  // Auto-pilot ON by default, in every frame.
+  startAuto();
+
+  // Sub-frames stop here: no visible panel (avoids duplicate panels).
+  if (!isTop) return;
+
+  // ------------------------------- control panel --------------------------------
   function whenBody(fn) {
     if (document.body) return fn();
     const obs = new MutationObserver(() => { if (document.body) { obs.disconnect(); fn(); } });
     obs.observe(document.documentElement, { childList: true, subtree: true });
     document.addEventListener("DOMContentLoaded", fn, { once: true });
   }
-
-  const LS_KEY = "ctf_fakecam_model_url";
 
   whenBody(function () {
     const host = document.createElement("div");
@@ -26,7 +129,7 @@
         .panel { width: 268px; background: #15181d; color: #e6e9ee; border: 1px solid #333a44;
           border-radius: 10px; box-shadow: 0 8px 30px rgba(0,0,0,.5); font-size: 12px; overflow: hidden; }
         .hdr { display:flex; align-items:center; gap:6px; padding:8px 10px; background:#1d222a; cursor:move; user-select:none; }
-        .hdr b { font-size:12px; letter-spacing:.3px; flex:1; }
+        .hdr b { font-size:12px; letter-spacing:.3px; flex:1; white-space:nowrap; }
         .dot { width:8px;height:8px;border-radius:50%;background:#e05050; }
         .dot.on { background:#4ade80; }
         .body { padding:10px; display:flex; flex-direction:column; gap:9px; max-height:78vh; overflow:auto; }
@@ -53,7 +156,7 @@
       <div class="panel">
         <div class="hdr" id="hdr">
           <span class="dot on" id="dot"></span>
-          <b>CTF Virtual Face</b>
+          <b>Age Verif Bypasser</b>
           <button class="iconbtn" id="min" title="Reduce">—</button>
         </div>
         <div class="body" id="body">
@@ -116,7 +219,6 @@
       </div>`;
 
     const $ = (id) => root.getElementById(id);
-    const s = fc.state;
 
     // ---- status ----
     const statusEl = $("status");
@@ -154,7 +256,7 @@
     });
     $("flip").addEventListener("click", () => { if (fc.flip) fc.flip(); });
 
-    // auto-load saved URL
+    // auto-load saved URL (user's own choice overrides the bundled model)
     const saved = (() => { try { return localStorage.getItem(LS_KEY); } catch (e) { return null; } })();
     if (saved) { fc._userLoaded = true; setStatus("Fetching saved model …"); waitReady(() => fc.loadModelFromURL(saved)); }
 
@@ -175,28 +277,20 @@
     // ---- actions ----
     $("blink").addEventListener("click", () => fc.pulseBlink(150));
     const eyesBtn = $("eyes");
-    eyesBtn.addEventListener("click", () => {
-      const closed = s.blink < 0.5;
-      s.blink = closed ? 1 : 0;
-      eyesBtn.classList.toggle("on", closed);
-    });
+    eyesBtn.addEventListener("click", () => { s.blink = s.blink < 0.5 ? 1 : 0; });
 
     const mouthBtn = $("mouth"), mouthR = $("mouthr");
-    function setMouth(v) { s.mouth = v; mouthR.value = v; mouthBtn.classList.toggle("on", v > 0.05); }
-    mouthBtn.addEventListener("click", () => setMouth(s.mouth > 0.05 ? 0 : 0.9));
-    mouthR.addEventListener("input", () => setMouth(parseFloat(mouthR.value)));
+    mouthBtn.addEventListener("click", () => { s.mouth = s.mouth > 0.05 ? 0 : 0.9; });
+    mouthR.addEventListener("input", () => { s.mouth = parseFloat(mouthR.value); });
 
     // ---- head ----
     const yawR = $("yawr"), pitchR = $("pitchr"), rollR = $("rollr");
-    function syncHead() { yawR.value = s.yaw; pitchR.value = s.pitch; rollR.value = s.roll; }
-    function setYaw(v) { s.yaw = clamp(v, -0.8, 0.8); syncHead(); }
-    function setPitch(v) { s.pitch = clamp(v, -0.6, 0.6); syncHead(); }
     function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
-    $("left").addEventListener("click", () => setYaw(0.5));
-    $("right").addEventListener("click", () => setYaw(-0.5));
-    $("up").addEventListener("click", () => setPitch(0.35));
-    $("down").addEventListener("click", () => setPitch(-0.35));
-    $("center").addEventListener("click", () => { s.yaw = s.pitch = s.roll = 0; syncHead(); });
+    $("left").addEventListener("click", () => { s.yaw = clamp(0.5, -0.8, 0.8); });
+    $("right").addEventListener("click", () => { s.yaw = clamp(-0.5, -0.8, 0.8); });
+    $("up").addEventListener("click", () => { s.pitch = clamp(0.35, -0.6, 0.6); });
+    $("down").addEventListener("click", () => { s.pitch = clamp(-0.35, -0.6, 0.6); });
+    $("center").addEventListener("click", () => { s.yaw = s.pitch = s.roll = 0; });
     yawR.addEventListener("input", () => { s.yaw = parseFloat(yawR.value); });
     pitchR.addEventListener("input", () => { s.pitch = parseFloat(pitchR.value); });
     rollR.addEventListener("input", () => { s.roll = parseFloat(rollR.value); });
@@ -224,106 +318,20 @@
     let keysOn = true;
     $("keys").addEventListener("change", (e) => { keysOn = e.target.checked; });
 
-    // ---- auto-pilot: read on-screen instruction, perform the action ----
-    const autoChk = $("auto");
-    const autoLog = $("autolog");
-    let autoOn = false, scanTimer = null, lastAction = "", lastActionAt = 0;
+    // ---- auto-pilot UI (wired to the shared core already running) ----
+    const autoChk = $("auto"), autoLog = $("autolog");
+    autoLogCb = (t) => { autoLog.textContent = t; };
+    autoChk.checked = !!scanTimer;
+    autoLog.textContent = scanTimer ? "auto ON — lecture de l'écran…" : "—";
+    autoChk.addEventListener("change", (e) => { if (e.target.checked) startAuto(); else stopAuto(); });
 
-    autoChk.addEventListener("change", (e) => {
-      autoOn = e.target.checked;
-      if (autoOn) {
-        lastAction = ""; lastActionAt = 0;
-        scanTimer = setInterval(scan, 220);
-        autoLog.textContent = "auto ON — lecture de l'écran…";
-      } else {
-        clearInterval(scanTimer); scanTimer = null;
-        autoLog.textContent = "—";
-      }
-    });
-
-    function detectInstruction(t) {
-      // distance cues first (don't contain gauche/droite/haut/bas)
-      if (/rapproch|approch|plus pr[èe]s|\bcloser\b|come.{0,6}close|move.{0,6}close|get.{0,6}close/.test(t)) return "closer";
-      if (/[ée]loign|recul|plus loin|\bfurther\b|move.{0,6}(back|away)|step.{0,6}back|back\s*up/.test(t)) return "away";
-      // eyes / mouth
-      if (/ferm[ée]?[sz]?.{0,8}(les )?yeux|close.{0,8}eyes|keep.{0,8}eyes.{0,8}closed/.test(t)) return "eyesclose";
-      if (/cligne|clignez|clignement|blink|battez des paupi/.test(t)) return "blink";
-      if (/sourire|souriez|smile/.test(t)) return "smile";
-      if (/ouvre[zr]?.{0,8}(la )?bouche|bouche.{0,6}ouvert|open.{0,8}mouth|mouth.{0,6}open/.test(t)) return "mouth";
-      // head direction
-      if (/(?:tourn\w*|regard\w*|pench\w*|incline\w*).{0,16}(gauche)|(?:turn|look|head|rotate).{0,10}left|[àa]\s*gauche|\bleft\b|\bgauche\b/.test(t)) return "left";
-      if (/(?:tourn\w*|regard\w*|pench\w*|incline\w*).{0,16}(droite)|(?:turn|look|head|rotate).{0,10}right|[àa]\s*droite|\bright\b|\bdroite\b/.test(t)) return "right";
-      if (/(?:regard\w*|lever|levez|l[èe]ve).{0,16}(haut)|look.{0,8}up|vers le haut|\bup\b|\bhaut\b/.test(t)) return "up";
-      if (/(?:regard\w*|baiss\w*).{0,16}(bas)|look.{0,8}down|vers le bas|\bdown\b|\bbas\b/.test(t)) return "down";
-      // facing the camera / centre  (must beat the generic "turn" below)
-      if (/cam[ée]ra|camera|face|devant|centre|center|tout droit|straight|regardez.{0,12}(objectif|[ée]cran)/.test(t)) return "center";
-      if (/tourn\w*|turn|rotate|pivot/.test(t)) return "turn"; // generic
-      return null;
-    }
-
-    function tweenHead(ty, tp, dur) {
-      const sy = s.yaw, sp = s.pitch, t0 = performance.now();
-      dur = dur || 350;
-      (function step() {
-        const k = Math.min(1, (performance.now() - t0) / dur);
-        const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; // easeInOutQuad
-        s.yaw = sy + (ty - sy) * e;
-        s.pitch = sp + (tp - sp) * e;
-        yawR.value = s.yaw; pitchR.value = s.pitch;
-        if (k < 1) requestAnimationFrame(step);
-      })();
-    }
-
-    function tweenZoom(tz, dur) {
-      const sz = s.zoom, t0 = performance.now();
-      dur = dur || 650;
-      const zr = $("zoomr");
-      (function step() {
-        const k = Math.min(1, (performance.now() - t0) / dur);
-        const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
-        s.zoom = sz + (tz - sz) * e;
-        if (zr) zr.value = s.zoom;
-        if (k < 1) requestAnimationFrame(step);
-      })();
-    }
-
-    function doAction(a) {
-      if (a !== "eyesclose" && a !== "blink") s.blink = 0; // release held eyes for non-eye cues
-      switch (a) {
-        case "blink": fc.pulseBlink(140); setTimeout(() => fc.pulseBlink(140), 250); break;
-        case "eyesclose": s.blink = 1; eyesBtn.classList.add("on"); break;
-        case "mouth": setMouth(0.9); setTimeout(() => setMouth(0), 750); break;
-        case "smile": setMouth(0.22); setTimeout(() => setMouth(0), 800); break;
-        case "left": tweenHead(0.55, s.pitch); break;
-        case "right": tweenHead(-0.55, s.pitch); break;
-        case "up": tweenHead(s.yaw, 0.4); break;
-        case "down": tweenHead(s.yaw, -0.4); break;
-        case "center": tweenHead(0, 0); break;
-        case "closer": tweenZoom(1.7); break;   // "rapprochez-vous" -> face bigger
-        case "away": tweenZoom(0.62); break;     // "éloignez-vous" -> face smaller
-        case "turn": tweenHead(s.yaw >= 0 ? -0.55 : 0.55, s.pitch); break;
-      }
-    }
-
-    function scan() {
-      let txt = "";
-      try { txt = (document.body.innerText || "").toLowerCase(); } catch (e) { return; }
-      const act = detectInstruction(txt);
-      if (!act) return;
-      const now = performance.now();
-      if (act === lastAction && now - lastActionAt < 1400) return; // dedup repeats
-      lastAction = act; lastActionAt = now;
-      autoLog.textContent = "→ " + act;
-      console.log("[CTF Virtual Face] auto action:", act);
-      doAction(act);
-    }
-
-    // auto-pilot is checked by default -> start scanning immediately
-    if (autoChk.checked) {
-      autoOn = true;
-      scanTimer = setInterval(scan, 220);
-      autoLog.textContent = "auto ON — lecture de l'écran…";
-    }
+    // ---- keep sliders/buttons reflecting state (incl. auto-pilot tweens) ----
+    const syncEls = [[yawR, "yaw"], [pitchR, "pitch"], [rollR, "roll"], [zoomR, "zoom"], [offR, "offsetY"], [mouthR, "mouth"]];
+    setInterval(() => {
+      for (const [el, key] of syncEls) if (root.activeElement !== el) el.value = s[key];
+      mouthBtn.classList.toggle("on", s.mouth > 0.05);
+      eyesBtn.classList.toggle("on", s.blink > 0.5);
+    }, 140);
 
     // ---- collapse ----
     const body = $("body");
@@ -358,12 +366,12 @@
       let handled = true;
       switch (e.key) {
         case "b": case "B": fc.pulseBlink(150); break;
-        case "m": case "M": setMouth(s.mouth > 0.05 ? 0 : 0.9); break;
-        case "ArrowLeft": setYaw(0.5); break;
-        case "ArrowRight": setYaw(-0.5); break;
-        case "ArrowUp": setPitch(0.35); break;
-        case "ArrowDown": setPitch(-0.35); break;
-        case "c": case "C": s.yaw = s.pitch = s.roll = 0; syncHead(); break;
+        case "m": case "M": s.mouth = s.mouth > 0.05 ? 0 : 0.9; break;
+        case "ArrowLeft": s.yaw = clamp(0.5, -0.8, 0.8); break;
+        case "ArrowRight": s.yaw = clamp(-0.5, -0.8, 0.8); break;
+        case "ArrowUp": s.pitch = clamp(0.35, -0.6, 0.6); break;
+        case "ArrowDown": s.pitch = clamp(-0.35, -0.6, 0.6); break;
+        case "c": case "C": s.yaw = s.pitch = s.roll = 0; break;
         default: handled = false;
       }
       if (handled) { e.preventDefault(); e.stopPropagation(); }

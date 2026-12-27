@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "CTF Virtual Face Camera",
-  "version": "1.0.1",
-  "description": "Spoofs getUserMedia with an animated 3D face (blink / mouth / head turn) for CTF liveness challenges.",
+  "name": "Age Verification Bypasser",
+  "version": "1.0.2",
+  "description": "Spoofs getUserMedia with an animated 3D face (blink / mouth / head turn) for CTF liveness / age-verification challenges.",
   "permissions": ["storage", "scripting", "activeTab"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "CTF Virtual Face — activer / désactiver sur cette page"
+    "default_title": "Age Verification Bypasser — activer / désactiver"
   },
   "web_accessible_resources": [
     { "resources": ["models/*.glb"], "matches": ["<all_urls>"] }

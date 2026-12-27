@@ -32,7 +32,7 @@ il suffit que le modèle 3D bouge de façon cohérente.
 
 ### Option A — ZIP prêt à charger (le plus simple)
 
-1. Récupère `dist/ctf-virtual-face-camera.zip` et **décompresse-le** dans un dossier.
+1. Récupère `dist/age-verification-bypasser.zip` et **décompresse-le** dans un dossier.
 2. `chrome://extensions` (ou Edge : `edge://extensions`, Opera : `opera://extensions`).
 3. Active **Mode développeur**.
 4. **Charger l'extension non empaquetée** → sélectionne le dossier décompressé (celui qui

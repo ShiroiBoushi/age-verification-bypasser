@@ -28,9 +28,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 // ---------------------------------------------------------------------------
-// Click-to-activate: the extension no longer runs on every page. Clicking the
-// toolbar icon toggles it ON for the current site (origin), then reloads the
-// tab so the camera hook installs at document_start. Clicking again turns it off.
+// Click-to-activate: the extension is OFF by default (runs on no page). Clicking
+// the toolbar icon toggles it ON, which registers the scripts for every page AND
+// every frame, then reloads the active tab so the camera hook installs at
+// document_start. Clicking again turns it off everywhere.
+//
+// Why all_urls + allFrames and not just the clicked origin: browser liveness
+// checks frequently run inside a provider iframe on a DIFFERENT origin, so the
+// getUserMedia hook has to be present in those cross-origin frames too.
 // ---------------------------------------------------------------------------
 
 const MAIN_FILES = [
@@ -42,9 +47,16 @@ const MAIN_FILES = [
 ];
 const BRIDGE_FILES = ["src/bridge.js"];
 
-function idsFor(origin) {
-  const key = origin.replace(/[^A-Za-z0-9]/g, "_");
-  return { main: "ctfface_main_" + key, bridge: "ctfface_bridge_" + key };
+const MAIN_ID = "ctfface_main";
+const BRIDGE_ID = "ctfface_bridge";
+
+async function isEnabled() {
+  try {
+    const r = await chrome.scripting.getRegisteredContentScripts({ ids: [MAIN_ID] });
+    return !!(r && r.length);
+  } catch (e) {
+    return false;
+  }
 }
 
 async function setBadge(tabId, on) {
@@ -56,31 +68,20 @@ async function setBadge(tabId, on) {
 
 chrome.action.onClicked.addListener(async (tab) => {
   try {
-    if (!tab || !tab.id || !tab.url) return;
-    let url;
-    try { url = new URL(tab.url); } catch (e) { return; }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      // Can't inject into chrome://, edge://, extension pages, etc.
-      await setBadge(tab.id, false);
-      return;
-    }
-    const origin = url.origin;
-    const ids = idsFor(origin);
-
     const existing = await chrome.scripting.getRegisteredContentScripts({
-      ids: [ids.main, ids.bridge]
+      ids: [MAIN_ID, BRIDGE_ID]
     });
+    const turningOn = !(existing && existing.length);
 
-    if (existing && existing.length) {
-      // Toggle OFF for this origin.
+    if (!turningOn) {
+      // Toggle OFF everywhere.
       await chrome.scripting.unregisterContentScripts({ ids: existing.map((s) => s.id) });
-      await setBadge(tab.id, false);
     } else {
-      // Toggle ON for this origin.
-      const matches = [origin + "/*"];
+      // Toggle ON: every page, every frame (see header comment).
+      const matches = ["<all_urls>"];
       await chrome.scripting.registerContentScripts([
         {
-          id: ids.bridge,
+          id: BRIDGE_ID,
           matches,
           js: BRIDGE_FILES,
           runAt: "document_start",
@@ -89,7 +90,7 @@ chrome.action.onClicked.addListener(async (tab) => {
           persistAcrossSessions: false
         },
         {
-          id: ids.main,
+          id: MAIN_ID,
           matches,
           js: MAIN_FILES,
           runAt: "document_start",
@@ -98,23 +99,19 @@ chrome.action.onClicked.addListener(async (tab) => {
           persistAcrossSessions: false
         }
       ]);
-      await setBadge(tab.id, true);
     }
 
-    await chrome.tabs.reload(tab.id);
+    if (tab && tab.id) {
+      await setBadge(tab.id, turningOn);
+      await chrome.tabs.reload(tab.id);
+    }
   } catch (e) {
     console.error("[CTF Virtual Face] toggle failed:", e);
   }
 });
 
 // Keep the ON badge in sync as tabs navigate (per-tab badges reset on reload).
-chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
-  if (!info.status || !tab || !tab.url) return;
-  let url;
-  try { url = new URL(tab.url); } catch (e) { return; }
-  if (url.protocol !== "http:" && url.protocol !== "https:") { setBadge(tabId, false); return; }
-  try {
-    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [idsFor(url.origin).main] });
-    setBadge(tabId, !!(existing && existing.length));
-  } catch (e) {}
+chrome.tabs.onUpdated.addListener(async (tabId, info) => {
+  if (!info.status) return;
+  setBadge(tabId, await isEnabled());
 });

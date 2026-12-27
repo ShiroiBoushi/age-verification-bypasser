@@ -48,17 +48,20 @@ après une modif : `powershell -ExecutionPolicy Bypass -File .\pack.ps1`.
 
 ### Activation (au clic)
 
-L'extension **ne s'exécute plus automatiquement** sur les pages. Pour l'activer :
+L'extension est **désactivée par défaut** (ne tourne sur aucune page). Pour l'activer :
 
-- **Clique sur l'icône** de l'extension sur la page du challenge → elle s'active pour ce site,
-  un badge **ON** apparaît, et l'onglet se **recharge** tout seul (pour installer le hook
-  `getUserMedia` au `document_start`, avant que la page ne demande la caméra).
-- **Re-clique** sur l'icône pour la désactiver (l'onglet se recharge, page propre).
+- **Clique sur l'icône** de l'extension → badge **ON**, et l'onglet actif se **recharge** tout
+  seul (pour installer le hook `getUserMedia` au `document_start`, avant que la page ne demande
+  la caméra).
+- **Re-clique** sur l'icône pour tout **désactiver**.
 
-L'activation est **par site** et ne survit pas au redémarrage du navigateur (chaque session
-repart propre). Une fois active : le modèle `homme-adulte.glb` est **embarqué et chargé
-automatiquement**, l'**auto-pilote** (lecture de l'écran) est **coché par défaut**, et le
-cadrage V-pos est préréglé.
+Quand c'est **ON**, l'extension s'injecte sur **toutes les pages et toutes les frames** — y
+compris les iframes d'un **autre domaine**. C'est nécessaire : les vérifs de liveness tournent
+souvent dans une **iframe de prestataire** (autre origine), et le hook `getUserMedia` doit y
+être présent. L'état ne survit pas au redémarrage du navigateur (repart OFF).
+
+Une fois active : le modèle `homme-adulte.glb` est **embarqué et chargé automatiquement**,
+l'**auto-pilote** (lecture de l'écran) est **coché par défaut**, et le cadrage V-pos est préréglé.
 
 ---
 

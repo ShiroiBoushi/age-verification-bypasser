@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<!--
+  CTF Liveness Test Page (local, authorized CTF use)
+  ============================================================
+  WHY YOU MUST SERVE THIS OVER HTTP (not file://):
+  This page uses an ES-module import from a CDN and fetches a MediaPipe
+  .task model. Browsers block ES-module + CORS loads from file:// URLs.
+
+  SERVE IT:
+      cd "E:\Tools\CTF face\test"
+      python -m http.server 8000
+  THEN OPEN:
+      http://localhost:8000/
+
+  What this does: reads the SAME camera stream a real landmark-based
+  liveness detector would (navigator.mediaDevices.getUserMedia), runs the
+  MediaPipe FaceLandmarker locally, and shows exactly what the detector
+  sees: face presence, blink, mouth-open, and head pose (yaw/pitch/roll).
+  If your fake-camera browser extension is active, getUserMedia returns the
+  fake 3D face; otherwise it returns your real webcam. Use it to validate
+  your spoof BEFORE attempting the real challenge.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CTF Liveness Test — MediaPipe FaceLandmarker</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel2: #1c2430;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --green: #2ea043;
+    --green-bg: #15371f;
+    --red: #6e2730;
+    --red-bg: #2d1416;
+    --gray: #30363d;
+    --accent: #58a6ff;
+    --warn: #d29922;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Cascadia Code", "Consolas", ui-monospace, Menlo, Monaco, monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    padding: 16px;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+  .serve-hint {
+    background: var(--panel2);
+    border: 1px solid var(--warn);
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-bottom: 14px;
+    font-size: 12px;
+    color: var(--warn);
+    word-break: break-word;
+  }
+  .serve-hint code { color: var(--text); background: #0d1117; padding: 1px 5px; border-radius: 4px; }
+  .layout { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+  .left { flex: 0 0 auto; }
+  .right { flex: 1 1 360px; min-width: 320px; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+  button {
+    background: var(--accent);
+    color: #0d1117;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-family: inherit;
+    font-weight: 700;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  button.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  select {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 8px;
+    font-family: inherit;
+    font-size: 12px;
+    max-width: 320px;
+  }
+
+  .stage {
+    position: relative;
+    width: 480px;
+    max-width: 90vw;
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .stage video, .stage canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .stage video { object-fit: cover; }
+  .stage canvas { pointer-events: none; }
+
+  .status-bar {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    min-height: 18px;
+  }
+  .err {
+    background: var(--red-bg);
+    border: 1px solid var(--red);
+    color: #ffb3ba;
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-top: 10px;
+    font-size: 12px;
+    display: none;
+    white-space: pre-wrap;
+  }
+  .err.show { display: block; }
+
+  .readouts { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 5px solid var(--gray);
+    border-radius: 8px;
+    padding: 10px 14px;
+    transition: background .1s, border-color .1s;
+  }
+  .card.on { border-left-color: var(--green); background: var(--green-bg); }
+  .card.off { border-left-color: var(--red); }
+  .card .label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .card .value { font-size: 22px; font-weight: 800; margin-top: 2px; }
+  .card .sub2 { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .card .tag { font-size: 12px; font-weight: 700; margin-top: 4px; }
+  .card.on .tag { color: #7ee787; }
+  .card.off .tag { color: #ff9a9a; }
+
+  .pose-grid { display: flex; gap: 14px; flex-wrap: wrap; }
+  .pose-grid .pose { flex: 1 1 70px; }
+  .pose .num { font-size: 20px; font-weight: 800; }
+  .pose .nm { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+
+  .challenge {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    margin-top: 14px;
+  }
+  .challenge h2 { font-size: 13px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .challenge .instruction { font-size: 20px; font-weight: 800; margin: 6px 0; }
+  .challenge .result { font-size: 16px; font-weight: 800; margin-top: 6px; color: var(--muted); }
+  .challenge .result.passed { color: #7ee787; }
+  .note { font-size: 11px; color: var(--muted); margin-top: 10px; }
+  code.inl { background: #0d1117; padding: 1px 5px; border-radius: 4px; color: var(--text); }
+</style>
+</head>
+<body>
+  <h1>CTF Liveness Test — MediaPipe FaceLandmarker</h1>
+  <div class="sub">Reads the same <code class="inl">getUserMedia</code> stream a real detector sees. Spoof active → fake face; otherwise → real webcam.</div>
+
+  <div class="serve-hint" id="serveHint">
+    Serve over HTTP, not file://. &nbsp;<code>cd "E:\Tools\CTF face\test"</code> &rarr; <code>python -m http.server 8000</code> &rarr; open <code>http://localhost:8000/</code>
+  </div>
+
+  <div class="layout">
+    <div class="left">
+      <div class="controls">
+        <button id="startBtn">Start camera</button>
+        <button id="stopBtn" class="secondary" disabled>Stop</button>
+        <select id="camSelect" title="Camera device"><option value="">(start camera to list devices)</option></select>
+      </div>
+      <div class="stage">
+        <video id="video" autoplay muted playsinline></video>
+        <canvas id="overlay"></canvas>
+      </div>
+      <div class="status-bar" id="statusBar">Idle. Click "Start camera" (a user gesture is required).</div>
+      <div class="err" id="errBox"></div>
+
+      <div class="challenge">
+        <h2>Challenge simulator</h2>
+        <button id="challengeBtn" class="secondary">New challenge</button>
+        <div class="instruction" id="challengeText">Press "New challenge" to begin.</div>
+        <div class="result" id="challengeResult">—</div>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="readouts">
+        <div class="card" id="cardFace">
+          <div class="label">Face detected</div>
+          <div class="value" id="faceVal">no</div>
+          <div class="tag" id="faceTag">waiting for model…</div>
+        </div>
+
+        <div class="card" id="cardBlink">
+          <div class="label">Eye blink &nbsp;(max of L/R, threshold &gt; 0.50)</div>
+          <div class="value" id="blinkVal">0.00</div>
+          <div class="sub2" id="blinkSub">L 0.00 · R 0.00</div>
+          <div class="tag" id="blinkTag">—</div>
+        </div>
+
+        <div class="card" id="cardMouth">
+          <div class="label">Mouth open &nbsp;(jawOpen, threshold &gt; 0.40)</div>
+          <div class="value" id="mouthVal">0.00</div>
+          <div class="tag" id="mouthTag">—</div>
+        </div>
+
+        <div class="card" id="cardPose">
+          <div class="label">Head pose (degrees)</div>
+          <div class="pose-grid">
+            <div class="pose"><div class="num" id="yawVal">—</div><div class="nm">yaw (L/R)</div></div>
+            <div class="pose"><div class="num" id="pitchVal">—</div><div class="nm">pitch (nod)</div></div>
+            <div class="pose"><div class="num" id="rollVal">—</div><div class="nm">roll (tilt)</div></div>
+          </div>
+          <div class="tag" id="poseTag">—</div>
+        </div>
+      </div>
+      <div class="note">
+        Thresholds: blink &gt; 0.50, mouth &gt; 0.40, yaw |&deg;| &gt; 15 (turn), pitch |&deg;| &gt; 12 (nod).<br>
+        Yaw sign: positive = <b id="yawSignHint">turning one way</b>. If LEFT/RIGHT look reversed (e.g. mirrored source), the sign is simply flipped — left/right are still distinguishable.
+      </div>
+    </div>
+  </div>
+
+<script type="module">
+import {
+  FaceLandmarker,
+  FilesetResolver,
+  DrawingUtils
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs";
+
+// ---- CDN / model URLs (printed in report so they can be confirmed current) ----
+const WASM_ROOT   = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm";
+const MODEL_URL   = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+
+// ---- Thresholds ----
+const BLINK_T = 0.5;
+const MOUTH_T = 0.4;
+const YAW_T   = 15;  // degrees
+const PITCH_T = 12;  // degrees
+
+// ---- DOM ----
+const video      = document.getElementById("video");
+const overlay    = document.getElementById("overlay");
+const octx       = overlay.getContext("2d");
+const startBtn   = document.getElementById("startBtn");
+const stopBtn    = document.getElementById("stopBtn");
+const camSelect  = document.getElementById("camSelect");
+const statusBar  = document.getElementById("statusBar");
+const errBox     = document.getElementById("errBox");
+
+const faceCard=document.getElementById("cardFace"), faceVal=document.getElementById("faceVal"), faceTag=document.getElementById("faceTag");
+const blinkCard=document.getElementById("cardBlink"), blinkVal=document.getElementById("blinkVal"), blinkSub=document.getElementById("blinkSub"), blinkTag=document.getElementById("blinkTag");
+const mouthCard=document.getElementById("cardMouth"), mouthVal=document.getElementById("mouthVal"), mouthTag=document.getElementById("mouthTag");
+const poseCard=document.getElementById("cardPose"), yawVal=document.getElementById("yawVal"), pitchVal=document.getElementById("pitchVal"), rollVal=document.getElementById("rollVal"), poseTag=document.getElementById("poseTag");
+
+const challengeBtn=document.getElementById("challengeBtn"), challengeText=document.getElementById("challengeText"), challengeResult=document.getElementById("challengeResult");
+
+// ---- state ----
+let faceLandmarker = null;
+let drawingUtils = null;
+let stream = null;
+let rafId = null;
+let lastVideoTime = -1;
+let running = false;
+let currentChallenge = null; // {key, label}
+
+function setStatus(msg){ statusBar.textContent = msg; }
+function showError(msg){ errBox.textContent = msg; errBox.classList.add("show"); }
+function clearError(){ errBox.textContent = ""; errBox.classList.remove("show"); }
+
+// ---------- 1. Load the MediaPipe FaceLandmarker ----------
+async function initLandmarker(){
+  setStatus("Loading MediaPipe FaceLandmarker model…");
+  try {
+    const fileset = await FilesetResolver.forVisionTasks(WASM_ROOT);
+    faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: MODEL_URL, delegate: "GPU" },
+      runningMode: "VIDEO",
+      numFaces: 1,
+      outputFaceBlendshapes: true,
+      outputFacialTransformationMatrixes: true
+    });
+    drawingUtils = new DrawingUtils(octx);
+    faceTag.textContent = "model ready — start the camera";
+    setStatus("Model loaded. Click \"Start camera\".");
+  } catch (e) {
+    // Retry once on CPU in case GPU/WebGL delegate is unavailable.
+    try {
+      setStatus("GPU delegate failed, retrying on CPU…");
+      const fileset = await FilesetResolver.forVisionTasks(WASM_ROOT);
+      faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: MODEL_URL, delegate: "CPU" },
+        runningMode: "VIDEO",
+        numFaces: 1,
+        outputFaceBlendshapes: true,
+        outputFacialTransformationMatrixes: true
+      });
+      drawingUtils = new DrawingUtils(octx);
+      faceTag.textContent = "model ready (CPU) — start the camera";
+      setStatus("Model loaded on CPU. Click \"Start camera\".");
+    } catch (e2) {
+      showError("Failed to load the MediaPipe model / WASM runtime.\n" +
+        "Check your network (CDN reachable?) and that WebAssembly is available.\n\n" +
+        "GPU error: " + (e && e.message ? e.message : e) +
+        "\nCPU error: " + (e2 && e2.message ? e2.message : e2));
+      faceTag.textContent = "model FAILED to load";
+    }
+  }
+}
+
+// ---------- 2. Camera devices ----------
+async function populateDevices(){
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter(d => d.kind === "videoinput");
+    const prev = camSelect.value;
+    camSelect.innerHTML = "";
+    if (cams.length === 0){
+      const o = document.createElement("option");
+      o.value = ""; o.textContent = "(no video input devices found)";
+      camSelect.appendChild(o);
+      return;
+    }
+    cams.forEach((c, i) => {
+      const o = document.createElement("option");
+      o.value = c.deviceId;
+      o.textContent = c.label || `Camera ${i+1} (${c.deviceId.slice(0,8)}…)`;
+      camSelect.appendChild(o);
+    });
+    // keep current selection if still present
+    if (prev && cams.some(c => c.deviceId === prev)) camSelect.value = prev;
+  } catch (e) {
+    // enumerateDevices rarely throws, but don't crash the flow.
+    console.warn("enumerateDevices failed", e);
+  }
+}
+
+// ---------- 1/2. getUserMedia ----------
+async function startCamera(deviceId){
+  clearError();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    showError("navigator.mediaDevices.getUserMedia is unavailable in this browser/context.\n" +
+      "Make sure you are on http://localhost:... (a secure context), not file://.");
+    return;
+  }
+  // stop any prior stream before re-acquiring
+  stopStreamOnly();
+
+  const videoConstraints = deviceId
+    ? { deviceId: { exact: deviceId }, width: 1280, height: 720 }
+    : { width: 1280, height: 720 };
+
+  try {
+    setStatus("Requesting camera…");
+    stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints });
+  } catch (e) {
+    showError("getUserMedia was denied or failed.\n" +
+      "Name: " + (e && e.name) + "\nMessage: " + (e && e.message) +
+      "\n\nIf you picked a specific device that disappeared, try selecting another camera.");
+    setStatus("Camera error.");
+    return;
+  }
+
+  video.srcObject = stream;
+  try { await video.play(); } catch(_) {}
+
+  // Labels are empty until permission is granted; enumerate again now.
+  await populateDevices();
+  // reflect the actual device in use in the picker
+  const track = stream.getVideoTracks()[0];
+  if (track){
+    const settings = track.getSettings();
+    if (settings && settings.deviceId){
+      const match = Array.from(camSelect.options).some(o => o.value === settings.deviceId);
+      if (match) camSelect.value = settings.deviceId;
+    }
+    setStatus("Streaming: " + (track.label || "camera") + " — running FaceLandmarker…");
+  }
+
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+
+  if (!faceLandmarker){
+    setStatus("Streaming, but the model is not loaded. See error above.");
+  }
+
+  running = true;
+  lastVideoTime = -1;
+  if (!rafId) rafId = requestAnimationFrame(loop);
+}
+
+function stopStreamOnly(){
+  if (stream){
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }
+}
+
+function stopCamera(){
+  running = false;
+  if (rafId){ cancelAnimationFrame(rafId); rafId = null; }
+  stopStreamOnly();
+  video.srcObject = null;
+  octx.clearRect(0,0,overlay.width, overlay.height);
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  setStatus("Stopped.");
+}
+
+// ---------- head pose: 3x3 rotation from column-major 4x4 -> Euler degrees ----------
+// data is length-16, column-major (OpenGL style): element(row r, col c) = data[c*4 + r].
+// Uses the classic OpenCV rotationMatrixToEulerAngles decomposition.
+// x = pitch (around X), y = yaw (around Y), z = roll (around Z).
+function matrixToEuler(data){
+  const r00 = data[0],  r10 = data[1],  /*r20 = data[2]*/ r20d = data[2];
+  const r01 = data[4],  r11 = data[5],  r21 = data[6];
+  const r02 = data[8],  r12 = data[9],  r22 = data[10];
+  const sy = Math.hypot(r00, r10); // sqrt(r00^2 + r10^2)
+  let pitch, yaw, roll;
+  if (sy > 1e-6){
+    pitch = Math.atan2(r21, r22);
+    yaw   = Math.atan2(-r20d, sy);
+    roll  = Math.atan2(r10, r00);
+  } else {
+    pitch = Math.atan2(-r12, r11);
+    yaw   = Math.atan2(-r20d, sy);
+    roll  = 0;
+  }
+  const d = 180/Math.PI;
+  return { pitch: pitch*d, yaw: yaw*d, roll: roll*d };
+}
+
+// ---------- blendshape lookup ----------
+function blendMap(result){
+  const m = {};
+  if (result.faceBlendshapes && result.faceBlendshapes.length){
+    for (const cat of result.faceBlendshapes[0].categories){
+      m[cat.categoryName] = cat.score;
+    }
+  }
+  return m;
+}
+
+// ---------- rendering helpers ----------
+function sizeOverlay(){
+  const w = video.videoWidth || 1280;
+  const h = video.videoHeight || 720;
+  if (overlay.width !== w || overlay.height !== h){
+    overlay.width = w;
+    overlay.height = h;
+  }
+}
+
+function setCard(card, on){
+  card.classList.toggle("on", !!on);
+  card.classList.toggle("off", !on);
+}
+
+// ---------- live condition state (for challenge checking) ----------
+const live = { face:false, blink:false, mouth:false, turnLeft:false, turnRight:false, nod:false };
+
+// ---------- main loop ----------
+function loop(){
+  if (!running){ rafId = null; return; }
+  rafId = requestAnimationFrame(loop);
+
+  if (!faceLandmarker){ return; }
+  if (video.readyState < 2 || video.videoWidth === 0){ return; }
+
+  sizeOverlay();
+
+  let result = null;
+  const now = performance.now();
+  if (video.currentTime !== lastVideoTime){
+    lastVideoTime = video.currentTime;
+    try {
+      result = faceLandmarker.detectForVideo(video, now);
+    } catch (e){
+      // Don't let a single bad frame kill the loop.
+      console.warn("detectForVideo error", e);
+      return;
+    }
+  } else {
+    return; // no new frame yet
+  }
+
+  octx.clearRect(0,0,overlay.width, overlay.height);
+
+  const hasFace = !!(result && result.faceLandmarks && result.faceLandmarks.length > 0);
+  live.face = hasFace;
+
+  // Face card
+  faceVal.textContent = hasFace ? "yes" : "no";
+  faceTag.textContent = hasFace ? "FACE LOCKED" : "no face in frame";
+  setCard(faceCard, hasFace);
+
+  if (!hasFace){
+    // reset readouts gracefully
+    blinkVal.textContent="0.00"; blinkSub.textContent="L 0.00 · R 0.00"; blinkTag.textContent="—"; setCard(blinkCard,false); blinkCard.classList.remove("on","off");
+    mouthVal.textContent="0.00"; mouthTag.textContent="—"; mouthCard.classList.remove("on","off");
+    yawVal.textContent="—"; pitchVal.textContent="—"; rollVal.textContent="—"; poseTag.textContent="—"; poseCard.classList.remove("on","off");
+    live.blink=live.mouth=live.turnLeft=live.turnRight=live.nod=false;
+    checkChallenge();
+    return;
+  }
+
+  // ---- landmark overlay ----
+  try {
+    if (drawingUtils){
+      for (const landmarks of result.faceLandmarks){
+        drawingUtils.drawConnectors(landmarks, FaceLandmarker.FACE_LANDMARKS_TESSELATION, { color: "#30363d55", lineWidth: 1 });
+        drawingUtils.drawConnectors(landmarks, FaceLandmarker.FACE_LANDMARKS_RIGHT_EYE, { color: "#58a6ff", lineWidth: 2 });
+        drawingUtils.drawConnectors(landmarks, FaceLandmarker.FACE_LANDMARKS_LEFT_EYE, { color: "#58a6ff", lineWidth: 2 });
+        drawingUtils.drawConnectors(landmarks, FaceLandmarker.FACE_LANDMARKS_LIPS, { color: "#2ea043", lineWidth: 2 });
+      }
+    } else {
+      // fallback: plain dot cloud
+      octx.fillStyle = "#58a6ff";
+      for (const p of result.faceLandmarks[0]){
+        octx.beginPath();
+        octx.arc(p.x*overlay.width, p.y*overlay.height, 1.3, 0, Math.PI*2);
+        octx.fill();
+      }
+    }
+  } catch(e){ /* drawing must never break detection */ }
+
+  // ---- blendshapes ----
+  const bs = blendMap(result);
+  const eyeL = bs["eyeBlinkLeft"] ?? 0;
+  const eyeR = bs["eyeBlinkRight"] ?? 0;
+  const blink = Math.max(eyeL, eyeR);
+  // mouth: jawOpen primary, fall back to max(jawOpen, mouthOpen) if a mouthOpen key exists
+  const jaw = bs["jawOpen"] ?? 0;
+  const mouthOpenAlt = bs["mouthOpen"];
+  const mouth = (mouthOpenAlt !== undefined) ? Math.max(jaw, mouthOpenAlt) : jaw;
+
+  blinkVal.textContent = blink.toFixed(2);
+  blinkSub.textContent = `L ${eyeL.toFixed(2)} · R ${eyeR.toFixed(2)}`;
+  live.blink = blink > BLINK_T;
+  blinkTag.textContent = live.blink ? "BLINK DETECTED" : "eyes open";
+  setCard(blinkCard, live.blink);
+
+  mouthVal.textContent = mouth.toFixed(2);
+  live.mouth = mouth > MOUTH_T;
+  mouthTag.textContent = live.mouth ? "MOUTH OPEN" : "mouth closed";
+  setCard(mouthCard, live.mouth);
+
+  // ---- head pose ----
+  const mats = result.facialTransformationMatrixes;
+  if (mats && mats.length && mats[0] && mats[0].data){
+    const { yaw, pitch, roll } = matrixToEuler(mats[0].data);
+    yawVal.textContent   = yaw.toFixed(1) + "°";
+    pitchVal.textContent = pitch.toFixed(1) + "°";
+    rollVal.textContent  = roll.toFixed(1) + "°";
+
+    live.turnLeft  = yaw >  YAW_T;
+    live.turnRight = yaw < -YAW_T;
+    live.nod       = Math.abs(pitch) > PITCH_T;
+
+    const tags = [];
+    if (yaw > YAW_T) tags.push("TURNED LEFT");
+    else if (yaw < -YAW_T) tags.push("TURNED RIGHT");
+    if (Math.abs(pitch) > PITCH_T) tags.push("NODDED");
+    poseTag.textContent = tags.length ? tags.join(" · ") : "facing forward";
+    setCard(poseCard, tags.length > 0);
+  } else {
+    yawVal.textContent = pitchVal.textContent = rollVal.textContent = "n/a";
+    poseTag.textContent = "head pose: n/a (no transformation matrix)";
+    poseCard.classList.remove("on","off");
+    live.turnLeft = live.turnRight = live.nod = false;
+  }
+
+  checkChallenge();
+}
+
+// ---------- 5. Challenge simulator ----------
+const CHALLENGES = [
+  { key: "blink",     label: "BLINK your eyes",  test: () => live.blink },
+  { key: "mouth",     label: "OPEN your mouth",  test: () => live.mouth },
+  { key: "turnLeft",  label: "TURN your head LEFT",  test: () => live.turnLeft },
+  { key: "turnRight", label: "TURN your head RIGHT", test: () => live.turnRight },
+];
+
+function newChallenge(){
+  const c = CHALLENGES[Math.floor(Math.random()*CHALLENGES.length)];
+  currentChallenge = c;
+  challengeText.textContent = "➤ " + c.label;
+  challengeResult.textContent = "waiting…";
+  challengeResult.classList.remove("passed");
+}
+
+function checkChallenge(){
+  if (!currentChallenge) return;
+  if (challengeResult.classList.contains("passed")) return; // latch once passed
+  if (currentChallenge.test()){
+    challengeResult.textContent = "PASSED ✓";
+    challengeResult.classList.add("passed");
+  }
+}
+
+// ---------- wiring ----------
+startBtn.addEventListener("click", () => startCamera(camSelect.value || undefined));
+stopBtn.addEventListener("click", stopCamera);
+camSelect.addEventListener("change", () => { if (running || stream) startCamera(camSelect.value || undefined); });
+challengeBtn.addEventListener("click", newChallenge);
+
+// Try to list devices up front (labels will be empty until permission granted).
+if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices){
+  populateDevices();
+  navigator.mediaDevices.addEventListener?.("devicechange", populateDevices);
+}
+
+// Kick off model load immediately (independent of camera gesture).
+initLandmarker();
+</script>
+</body>
+</html>
